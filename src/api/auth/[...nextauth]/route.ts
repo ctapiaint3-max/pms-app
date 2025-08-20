@@ -1,44 +1,65 @@
 // src/app/api/auth/[...nextauth]/route.ts
 
-import NextAuth from "next-auth"
-import CredentialsProvider from "next-auth/providers/credentials"
-import { PrismaAdapter } from "@auth/prisma-adapter"
-import { PrismaClient } from "@prisma/client"
+import NextAuth from "next-auth";
+import { AuthOptions } from "next-auth";
+import CredentialsProvider from "next-auth/providers/credentials";
+import { PrismaAdapter } from "@auth/prisma-adapter";
+import { PrismaClient } from "@prisma/client";
+import bcrypt from "bcryptjs";
 
-const prisma = new PrismaClient()
+const prisma = new PrismaClient();
 
-export const authOptions = {
+export const authOptions: AuthOptions = {
   adapter: PrismaAdapter(prisma),
   providers: [
     CredentialsProvider({
-      // El nombre para mostrar en el formulario de inicio de sesión (si se genera automáticamente)
       name: "Credentials",
       credentials: {
-        email: { label: "Email", type: "text", placeholder: "john.doe@example.com" },
-        password: { label: "Password", type: "password" }
+        email: { label: "Email", type: "text" },
+        password: { label: "Password", type: "password" },
       },
-      async authorize(credentials, req) {
-        // Aquí añadiremos la lógica para buscar el usuario en la base de datos
-        // y verificar su contraseña.
-        
-        // Por ahora, devolvemos un usuario de ejemplo
-        if (credentials?.email && credentials?.password) {
-            // Lógica de búsqueda de usuario y validación de contraseña irá aquí
-            const user = { id: "1", name: "J Smith", email: "jsmith@example.com" }
-            return user
+      async authorize(credentials) {
+        // Lógica de autorización
+        if (!credentials?.email || !credentials.password) {
+          throw new Error("Credenciales inválidas");
         }
-        
-        // Si las credenciales no son válidas, devuelve null
-        return null
-      }
-    })
+
+        const user = await prisma.user.findUnique({
+          where: { email: credentials.email },
+        });
+
+        if (!user || !user.password) {
+          throw new Error("Usuario no encontrado o sin contraseña configurada");
+        }
+
+        const isPasswordCorrect = await bcrypt.compare(
+          credentials.password,
+          user.password
+        );
+
+        if (!isPasswordCorrect) {
+          throw new Error("Contraseña incorrecta");
+        }
+
+        // Si todo es correcto, devuelve el objeto de usuario sin la contraseña
+        return {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+        };
+      },
+    }),
   ],
   session: {
     strategy: "jwt",
   },
   secret: process.env.NEXTAUTH_SECRET,
-}
+  pages: {
+    signIn: "/login", // Redirige a nuestra página de login personalizada
+  },
+};
 
-const handler = NextAuth(authOptions)
+const handler = NextAuth(authOptions);
 
-export { handler as GET, handler as POST }
+export { handler as GET, handler as POST };
