@@ -1,0 +1,214 @@
+// prisma/schema.prisma
+
+  datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// -------------------------------------------------
+// Modelos de Administración y Personal
+// -------------------------------------------------
+
+model User {
+  id        String    @id @default(cuid())
+  email     String    @unique
+  name      String?
+  password  String    // Contraseña hasheada
+  role      UserRole  @default(FRONT_DESK) // <-- CORREGIDO
+  createdAt DateTime  @default(now())
+  property  Property? @relation(fields: [propertyId], references: [id])
+  propertyId String?
+}
+
+model Property {
+  id           String        @id @default(cuid())
+  name         String
+  address      String?
+  users        User[]
+  roomTypes    RoomType[]
+  rooms        Room[]
+  guests       Guest[]
+  reservations Reservation[]
+  ratePlans    RatePlan[]
+  channels     Channel[]
+}
+
+// -------------------------------------------------
+// Modelos de Inventario y Precios (Pricing & Rooms)
+// -------------------------------------------------
+
+model RoomType {
+  id         String     @id @default(cuid())
+  name       String     // "Habitación Doble Estándar"
+  description String?
+  occupancy  Int        // Max personas
+  property   Property   @relation(fields: [propertyId], references: [id])
+  propertyId String
+  rooms      Room[]
+  ratePlans  RatePlan[] // Un tipo de habitación puede tener varios planes de tarifas
+}
+
+model Room {
+  id                String     @id @default(cuid())
+  number            String     // "101", "203A"
+  status            RoomStatus @default(CLEAN) // Control de estado con un Enum
+  housekeepingNotes String?    // Notas para el personal de limpieza
+  roomType          RoomType   @relation(fields: [roomTypeId], references: [id])
+  roomTypeId        String
+  property          Property   @relation(fields: [propertyId], references: [id])
+  propertyId        String
+  reservations      Reservation[] // Una habitación puede tener muchas reservas (historial)
+}
+
+// NUEVO: Modelo para planes de tarifas (ej. "Tarifa No Reembolsable", "Tarifa con Desayuno")
+model RatePlan {
+  id              String      @id @default(cuid())
+  name            String
+  description     String?
+  property        Property    @relation(fields: [propertyId], references: [id])
+  propertyId      String
+  roomTypes       RoomType[]  // A qué tipos de habitación se aplica este plan
+  dailyRates      DailyRate[] // Precios específicos por día
+}
+
+// NUEVO: Modelo para definir el precio exacto de un día bajo un plan de tarifa
+model DailyRate {
+  id         String   @id @default(cuid())
+  date       DateTime @db.Date
+  price      Decimal
+  ratePlan   RatePlan @relation(fields: [ratePlanId], references: [id])
+  ratePlanId String
+
+  @@unique([date, ratePlanId]) // No puede haber dos precios para el mismo día en el mismo plan
+}
+
+// -------------------------------------------------
+// Modelos de Huéspedes y Reservas (CRM & Bookings)
+// -------------------------------------------------
+
+model Guest {
+  id           String    @id @default(cuid())
+  firstName    String
+  lastName     String
+  email        String    @unique
+  phone        String?
+  notes        String?   // Notas internas sobre el huésped
+  property     Property  @relation(fields: [propertyId], references: [id])
+  propertyId   String
+  reservations Reservation[]
+  communications CommunicationLog[]
+}
+
+model Reservation {
+  id                    String            @id @default(cuid())
+  checkIn               DateTime          // Fecha de llegada programada
+  checkOut              DateTime          // Fecha de salida programada
+  actualCheckIn         DateTime?         // MEJORA: Fecha y hora real del check-in
+  actualCheckOut        DateTime?         // MEJORA: Fecha y hora real del check-out
+  numGuests             Int
+  status                ReservationStatus @default(CONFIRMED) // Control de estado con Enum
+  
+  guest                 Guest             @relation(fields: [guestId], references: [id])
+  guestId               String
+  property              Property          @relation(fields: [propertyId], references: [id])
+  propertyId            String
+  
+  // MEJORA: Asignación de habitación específica
+  room                  Room?             @relation(fields: [roomId], references: [id]) 
+  roomId                String?
+  
+  // MEJORA: Control de canales de reserva (OTAs)
+  source                String?           // "Directo", "Booking.com", "Expedia"
+  channelReservationId  String?           // ID de la reserva en el sistema externo
+  
+  folio                 Folio?            // Relación con la factura del huésped
+  communicationLogs     CommunicationLog[]
+}
+
+// -------------------------------------------------
+// Modelos de Operaciones y Flujos de Trabajo
+// -------------------------------------------------
+
+// NUEVO: Modelo para facturación (folios)
+model Folio {
+  id            String      @id @default(cuid())
+  reservation   Reservation @relation(fields: [reservationId], references: [id])
+  reservationId String      @unique
+  total         Decimal     @default(0.0)
+  balance       Decimal     @default(0.0) // Saldo pendiente
+  isOpen        Boolean     @default(true)
+  entries       FolioEntry[]
+  createdAt     DateTime    @default(now())
+}
+
+// NUEVO: Modelo para cada línea de la factura (cargo o pago)
+model FolioEntry {
+  id          String        @id @default(cuid())
+  folio       Folio         @relation(fields: [folioId], references: [id])
+  folioId     String
+  description String        // "Alojamiento Noche 1", "Servicio de Minibar", "Pago con Tarjeta"
+  amount      Decimal       // Positivo para cargos, negativo para pagos
+  type        FolioEntryType // CARGO, PAGO
+  createdAt   DateTime      @default(now())
+}
+
+// NUEVO: Modelo para registro de comunicaciones con el huésped
+model CommunicationLog {
+  id            String      @id @default(cuid())
+  guest         Guest       @relation(fields: [guestId], references: [id])
+  guestId       String
+  reservation   Reservation? @relation(fields: [reservationId], references: [id])
+  reservationId String?
+  type          String      // "Email", "SMS", "Llamada"
+  subject       String?
+  content       String
+  sentAt        DateTime    @default(now())
+}
+
+// NUEVO: Modelo para gestionar las conexiones con canales (OTAs)
+model Channel {
+  id         String   @id @default(cuid())
+  name       String   @unique // "Booking.com", "SiteMinder"
+  apiKey     String?  // Credenciales de la API
+  isEnabled  Boolean  @default(false)
+  property   Property @relation(fields: [propertyId], references: [id])
+  propertyId String
+}
+
+
+// -------------------------------------------------
+// ENUMS (Para consistencia de datos)
+// -------------------------------------------------
+
+enum UserRole {
+  ADMIN
+  MANAGER
+  FRONT_DESK
+  HOUSEKEEPING
+}
+
+enum RoomStatus {
+  CLEAN
+  DIRTY
+  MAINTENANCE
+  INSPECTION
+  OCCUPIED
+}
+
+enum ReservationStatus {
+  PENDING
+  CONFIRMED
+  CHECKED_IN
+  CHECKED_OUT
+  CANCELED
+  NO_SHOW
+}
+
+enum FolioEntryType {
+  CHARGE
+  PAYMENT
+}
